@@ -61,6 +61,11 @@ subprocess.run([sys.executable,'-m','PyInstaller','--noconfirm','--clean','--win
                '--collect-all','pysilk',
                '--collect-all','pyzipper','--collect-all','xlsxwriter',
                '--hidden-import','webview.platforms.edgechromium','--hidden-import','webview.platforms.winforms',
+               '--hidden-import','ai','--hidden-import','ai.service','--hidden-import','ai.config',
+               '--hidden-import','ai.index','--hidden-import','ai.builder','--hidden-import','ai.retrieval',
+               '--hidden-import','ai.analysis','--hidden-import','ai.reports','--hidden-import','ai.history',
+               '--hidden-import','ai.llm','--hidden-import','ai.source','--hidden-import','ai.catalog',
+               '--collect-submodules','ai',
                'edge_app.py'],cwd=root,env=env,check=True)
 
 # The update helper has its own bundled trust key and runs outside the app dir.

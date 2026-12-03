@@ -274,6 +274,27 @@ class KeyExtractor:
         self.cancel()
         return _read(h,addr,size)
 
+    # Leftover migration/temp databases from older clients can never be opened
+    # by the current process, so their salt never resolves. Waiting for them
+    # turned every reconnect into a full memory scan plus a pointless legacy
+    # pass, so completeness is judged only on databases the session uses.
+    OPTIONAL_DIRS = ("migrate", "temp", "tmp", "backup")
+
+    def _required_salts(self) -> set:
+        required = set()
+        for salt, items in self.salt_index.items():
+            if not items:
+                continue
+            rel = (items[0].get("rel") or "").replace("/", "\\").lower()
+            head = rel.split("\\", 1)[0]
+            if "unspportmsg" in rel or head in self.OPTIONAL_DIRS:
+                continue
+            required.add(salt)
+        return required or set(self.salt_index)
+
+    def _pending(self) -> list[str]:
+        return [salt for salt in self._required_salts() if salt not in self.keys]
+
     # -- 收集待解密库，缓存各自的 salt 和第一页（用于校验） -----------------
     def collect(self):
         self.db_files = []
@@ -498,7 +519,7 @@ class KeyExtractor:
                         salt=item.get('salt')
                         self._try_key(item['enc_key'], salt if isinstance(salt,str) else None)
         self.stats['cached_salts'] = len(self.keys)
-        if self.salt_index and len(self.keys) == len(self.salt_index):
+        if self.salt_index and not self._pending():
             self.stats.update(elapsed=0, resolved=len(self.keys), total_salts=len(self.salt_index))
             if save_to:self.save(save_to)
             return self.keys
@@ -510,7 +531,7 @@ class KeyExtractor:
         self.stats["processes"] = procs
         t0 = time.time()
         for p in procs:
-            if len(self.keys) == len(self.salt_index):
+            if not self._pending():
                 break
             self.progress("扫描进程 PID=%d (%d MB) ..." % (p["pid"], p["mem_kb"] // 1024))
             st = self.scan_process(p["pid"])
@@ -520,15 +541,19 @@ class KeyExtractor:
             else:
                 self.progress("  Config.Cipher 命中 %d 个密钥（候选 %d）"
                               % (st.get("hit", 0), st.get("candidates", 0)))
-        if len(self.keys) != len(self.salt_index):
+        if not self.keys:
+            # The legacy scan walks every readable page of every WeChat process
+            # looking for hex literals, which costs many seconds. Only worth it
+            # when the modern path found nothing at all: a stale migration
+            # database otherwise keeps it spinning after the real work is done.
             self.progress("尝试 4.0.x 兼容路径（明文 raw key 扫描）...")
             for p in procs:
-                if len(self.keys) == len(self.salt_index):
+                if self.keys:
                     break
                 n = self.scan_legacy(p["pid"])
                 if n:
                     self.progress("  PID=%d 命中 %d" % (p["pid"], n))
-        if len(self.keys) != len(self.salt_index) and not self.keys:
+        if not self.keys:
             # 一条都没命中时才试昂贵的 passphrase 路径（少数 4.1+ 版本内存里
             # 只剩口令，需要按库的 salt 再走 256000 轮 PBKDF2）
             self.progress("尝试 passphrase 路径（较慢）...")

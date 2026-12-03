@@ -105,6 +105,70 @@ class Archive:
         return {'messages': list(reversed(rows)), 'more': more,
                 'cursor': rows[-1]['_cursor'] if rows else None}
 
+    def anchor_page(self, session, key, limit=50):
+        """Return the newest-first page that contains a message anchor.
+
+        The preview lists messages newest first and pages by offset, so a
+        message's page is determined by how many messages are newer than it.
+        Counting in SQL per shard avoids streaming a large conversation just to
+        locate one citation.
+        """
+        table = self.data.msg_table_for(session)
+        ts, target_shard, target_id = int(key[0] or 0), int(key[1] or 0), int(key[2] or 0)
+        newer = 0
+        for shard, con in enumerate(self.data.msg_dbs):
+            if table not in self.data.tables_of(con):
+                continue
+            newer += con.execute(
+                f'SELECT COUNT(*) FROM "{table}" WHERE create_time > ?', (ts,)).fetchone()[0]
+            if shard > target_shard:
+                newer += con.execute(
+                    f'SELECT COUNT(*) FROM "{table}" WHERE create_time = ?', (ts,)).fetchone()[0]
+            elif shard == target_shard:
+                newer += con.execute(
+                    f'SELECT COUNT(*) FROM "{table}" WHERE create_time = ? AND local_id > ?',
+                    (ts, target_id)).fetchone()[0]
+        limit = max(1, int(limit))
+        page = newer // limit + 1
+        offset = newer % limit
+        rows, total = self.numbered_page(session, {}, page, limit)
+        found = any(int(row.get('shard', -1)) == target_shard
+                    and int(row.get('local_id') or 0) == target_id for row in rows)
+        if not found:
+            page, offset = 1, 0
+        return {'page': page, 'offset': offset, 'found': found, 'total': total}
+
+    def locate_quote(self, session, server_id, moment=0):
+        """Resolve a WeChat reply/quote to the message it refers to.
+
+        A reply stores the quoted message's server id (and time) but not its
+        local row id, so the preview needs one lookup before it can page to it.
+        """
+        table = self.data.msg_table_for(session)
+        wanted = str(server_id or '').strip()
+        if not wanted:
+            return {'page': 0, 'offset': 0, 'found': False, 'total': 0,
+                    'local_id': 0, 'shard': 0, 'time': int(moment or 0)}
+        for shard, con in enumerate(self.data.msg_dbs):
+            if table not in self.data.tables_of(con):
+                continue
+            try:
+                # server_id is stored as an integer in WeChat 4.x but the
+                # preview exposes it as a string; compare as text so both
+                # representations find the same row.
+                row = con.execute(
+                    f'SELECT local_id,create_time FROM "{table}" '
+                    'WHERE CAST(server_id AS TEXT)=? LIMIT 1', (wanted,)).fetchone()
+            except Exception:
+                continue
+            if row:
+                stamp = int(row[1] or moment or 0)
+                found = self.anchor_page(session, (stamp, shard, int(row[0] or 0)))
+                found.update({'local_id': int(row[0] or 0), 'shard': shard, 'time': stamp})
+                return found
+        return {'page': 0, 'offset': 0, 'found': False, 'total': 0,
+                'local_id': 0, 'shard': 0, 'time': int(moment or 0)}
+
     def numbered_page(self, session, options, page, limit):
         offset=(page-1)*limit
         if options.get('query') or options.get('kind','all')!='all':

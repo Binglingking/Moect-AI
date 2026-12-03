@@ -53,6 +53,9 @@ class Bridge(QObject):
         self.window = parent
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix='ui-requests')
         self.avatar_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix='avatar-fetch')
+        # AI calls may block on a model for minutes. Keep them on their own
+        # pool so archive, preview and export requests never queue behind them.
+        self.ai_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='ai-requests')
 
     def send(self, request_id, result=None, error=None):
         self.response.emit(json.dumps({'id':request_id,'result':result,'error':error}, ensure_ascii=False))
@@ -65,6 +68,8 @@ class Bridge(QObject):
             action=data['action']; payload=data.get('payload') or {}
             if not isinstance(payload,dict): raise ValueError('请求无效')
             bounded = {k: v for k, v in payload.items() if k != 'sessions'} if action == 'export' else payload
+            if action == 'ai_report_save':
+                bounded = {k: v for k, v in payload.items() if k != 'markdown'}
             if len(json.dumps(bounded)) > 100000: raise ValueError('请求过大')
             if action.startswith('window_'):
                 if action=='window_drag':self.window.windowHandle().startSystemMove()
@@ -120,7 +125,8 @@ class Bridge(QObject):
                     self.send(rid,result)
                 except Exception as exc:
                     self.send(rid,error=str(exc)[:300] or '操作失败')
-            (self.avatar_pool if action=='avatar' else self.pool).submit(work)
+            target = self.ai_pool if action.startswith('ai_') else (self.avatar_pool if action=='avatar' else self.pool)
+            target.submit(work)
         except Exception as exc:
             self.send(request_id,error=str(exc)[:200])
 
@@ -174,6 +180,7 @@ class Window(QMainWindow):
         self.service.shutdown()
         self.bridge.pool.shutdown(wait=False,cancel_futures=True)
         self.bridge.avatar_pool.shutdown(wait=False,cancel_futures=True)
+        self.bridge.ai_pool.shutdown(wait=False,cancel_futures=True)
         event.accept()
 
 

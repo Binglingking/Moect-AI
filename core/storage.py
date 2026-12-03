@@ -67,8 +67,22 @@ def storage_info(service, cancel=lambda: None):
             continue
         result.append({'path': str(root), 'current': root == service.storage_root.resolve(),
                        'bytes': sum(categories.values()), 'categories': categories})
+    # The AI knowledge base is not part of the managed cache tree, but it is by
+    # far the largest thing this program writes, so it must be visible here --
+    # otherwise "migrated the cache" still leaves a gigabyte on C:.
+    ai_root = Path(service.root)/'ai'
+    ai_bytes = 0
+    if ai_root.is_dir():
+        try:
+            ai_bytes = sum(p.stat().st_size for p in files_below(ai_root, cancel))
+        except (OSError, ValueError):
+            ai_bytes = 0
     return {'path': str(service.storage_root), 'roots': result, 'warning': service.storage_warning,
-            'bytes': sum(item['bytes'] for item in result)}
+            'bytes': sum(item['bytes'] for item in result),
+            'ai': {'path': str(ai_root), 'bytes': ai_bytes,
+                   'active': str(Path(service.storage_root)/'ai')
+                   if service.storage_root != Path(service.root) else str(ai_root)},
+            'program': {'path': str(service.root), 'bytes': ai_bytes}}
 
 
 def migrate(service, parent, job):

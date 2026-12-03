@@ -19,9 +19,10 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react"
-import { format } from "date-fns"
 import { cn } from "@/lib/utils"
-import { nativeFetch as fetch } from "@/src/native"
+import { call, nativeFetch as fetch } from "@/src/native"
+import { DateRangePicker } from "@/components/ui/date-range-picker"
+import { formatBeijing, fromRangeValue, toRangeValue } from "@/lib/time"
 import { canLoadNextMessagePage } from "@/lib/message-preview-pagination"
 
 interface MessagePreviewModalProps {
@@ -37,6 +38,15 @@ interface MessagePreviewModalProps {
   onRefresh?: () => Promise<boolean | void>
   refreshing?: boolean
   revision?: string
+  /** Message to reveal and highlight when the modal was opened from a citation. */
+  target?: {
+    msgSeq?: number
+    localId?: number
+    shard?: number
+    msgTime?: number
+    page?: number
+    label?: string
+  } | null
 }
 
 interface Message {
@@ -91,7 +101,7 @@ function ForwardPreview({record,depth=0}:{record:any,depth?:number}) {
   </details>
 }
 
-export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, refreshing=false, revision }: MessagePreviewModalProps) {
+export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, refreshing=false, revision, target }: MessagePreviewModalProps) {
   const fetchGeneration=useRef(0),previousRevision=useRef(revision)
   const [messages, setMessages] = useState<Message[]>([])
   const [loading, setLoading] = useState(false)
@@ -101,23 +111,26 @@ export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, 
   const [totalCount, setTotalCount] = useState(0)
   const [hasNext, setHasNext] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
-  const [startDate, setStartDate] = useState("")
-  const [endDate, setEndDate] = useState("")
+  const [startStamp, setStartStamp] = useState<number|undefined>(undefined)
+  const [endStamp, setEndStamp] = useState<number|undefined>(undefined)
   const [timeRangeError, setTimeRangeError] = useState<string | null>(null)
   const [useStreamMode, setUseStreamMode] = useState(false)
   const [searchProgress, setSearchProgress] = useState("")
   const currentFilter = useRef<any>(null)
+  // Citation jumps: scroll to the target message and flash it briefly so the
+  // user can see exactly which line the AI quoted.
+  const [highlightId, setHighlightId] = useState("")
+  const listRef = useRef<HTMLDivElement>(null)
+  const pendingJump = useRef<any>(null)
   
   const MESSAGES_PER_PAGE = 50
   
   const streamSearch = { searching: false, cancelSearch: () => {} };
 
-  const validateTimeRange = (startValue: string, endValue: string): boolean => {
-    if (startValue && endValue) {
-      if (new Date(endValue) < new Date(startValue)) {
-        setTimeRangeError('结束日期不能早于起始日期')
-        return false
-      }
+  const validateTimeRange = (start: number|undefined, end: number|undefined): boolean => {
+    if (start && end && end < start) {
+      setTimeRangeError('结束时间不能早于开始时间')
+      return false
     }
     setTimeRangeError(null)
     return true
@@ -133,11 +146,15 @@ export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, 
       const finalFilter = { startTime:0, query:'', ...currentFilter.current, ...filter }
       currentFilter.current = finalFilter
 
+      // Normal browsing stays clamped to "now", which keeps future-dated junk
+      // out of the default view. A citation jump must not clamp: the page that
+      // contains the quoted message was counted over the whole table.
+      const outgoing=pendingJump.current ? finalFilter
+        : {...finalFilter, endTime:finalFilter.endTime ?? Date.now()}
       const response = await fetch('/api/messages/fetch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ peer: chat.peer, page, limit: MESSAGES_PER_PAGE,
-          filter: { ...finalFilter, endTime:finalFilter.endTime ?? Date.now() } })
+        body: JSON.stringify({ peer: chat.peer, page, limit: MESSAGES_PER_PAGE, filter: outgoing })
       })
 
       if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
@@ -158,6 +175,28 @@ export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, 
     }
   }
 
+  /**
+   * Jump to the message a reply points at. A reply card stores only the quoted
+   * message's server id, so the backend resolves it to a page first; without
+   * this, clicking a quote did nothing at all.
+   */
+  const jumpToQuote=async(reply:any)=>{
+    const serverId=String(reply?.server_id||reply?.serverId||'').trim()
+    if(!serverId||!chat)return
+    try{
+      const target=await call('ai_locate_quote',{session:chat.peer.peerUid,server_id:serverId,
+        time:Number(reply.create_time||reply.createTime||0)})
+      setMessages([])
+      setError(null)
+      pendingJump.current={localId:target.local_id,msgSeq:target.local_id,shard:target.shard,
+        msgTime:target.time||Number(reply.create_time||0)}
+      setCurrentPage(target.page||1)
+      await fetchMessages(target.page||1)
+    }catch(error){
+      setError((error as Error).message||'无法定位被引用的消息')
+    }
+  }
+
   const reloadCurrentMessages=()=>{
     setCurrentPage(1)
     void fetchMessages(1)
@@ -173,16 +212,16 @@ export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, 
   },[revision])
 
   const handleSearch = () => {
-    if (!validateTimeRange(startDate,endDate)) return;
+    if (!validateTimeRange(startStamp,endStamp)) return;
     setUseStreamMode(false);setCurrentPage(1);
-    fetchMessages(1,{startTime:startDate?new Date(startDate+'T00:00:00+08:00').getTime():0,endTime:endDate?new Date(endDate+'T00:00:00+08:00').getTime()+86400000-1:undefined,query:searchQuery.trim()});
+    fetchMessages(1,{startTime:startStamp?startStamp*1000:0,endTime:endStamp?endStamp*1000:undefined,query:searchQuery.trim()});
   }
 
   const handleTimeRangeChange = () => {
-    if (!validateTimeRange(startDate, endDate) || (!startDate && !endDate)) return
+    if (!validateTimeRange(startStamp, endStamp) || (!startStamp && !endStamp)) return
     const filter = {
-      startTime: startDate ? new Date(startDate+'T00:00:00+08:00').getTime() : 0,
-      endTime: endDate ? new Date(endDate+'T00:00:00+08:00').getTime() + 86400000 - 1 : undefined
+      startTime: startStamp ? startStamp*1000 : 0,
+      endTime: endStamp ? endStamp*1000 : undefined
     }
     setCurrentPage(1)
     setUseStreamMode(false)
@@ -190,11 +229,11 @@ export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, 
   }
   
   const handleExportWithTimeRange = () => {
-    if (!validateTimeRange(startDate, endDate)) return
+    if (!validateTimeRange(startStamp, endStamp)) return
     if (onExport && chat) {
       onExport(chat.peer, {
-        startTime: startDate ? Math.floor(new Date(startDate+'T00:00:00+08:00').getTime() / 1000) : undefined,
-        endTime: endDate ? Math.floor((new Date(endDate+'T00:00:00+08:00').getTime() + 86400000 - 1) / 1000) : undefined
+        startTime: startStamp || undefined,
+        endTime: endStamp || undefined
       })
       onClose()
     }
@@ -337,19 +376,43 @@ export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, 
   useEffect(() => {
     if (open && chat) {
       setMessages([])
-      setCurrentPage(1)
       setTotalPages(1)
       setTotalCount(0)
       setSearchQuery("")
-      setStartDate("")
-      setEndDate("")
+      setStartStamp(undefined)
+      setEndStamp(undefined)
       setTimeRangeError(null)
       setError(null)
+      setHighlightId("")
       currentFilter.current=null
-      fetchMessages(1)
+      const page=Math.max(1,Number(target?.page||1))
+      setCurrentPage(page)
+      pendingJump.current=target||null
+      fetchMessages(page)
     }
     return ()=>{fetchGeneration.current++}
-  }, [open, chat])
+  }, [open, chat, target])
+
+  // After a page arrives, locate the cited message. Matching by time first
+  // avoids picking a row with the same local id from a different shard.
+  useEffect(() => {
+    const jump=pendingJump.current
+    if(!jump||!messages.length)return
+    const idOf=(msg:Message)=>String(msg.msgId)
+    const sameTime=(msg:Message)=>jump.msgTime?Math.abs(msg.msgTime-jump.msgTime)<=1:true
+    const found=messages.find(msg=>sameTime(msg)&&Number(msg.msgSeq)===Number(jump.localId))
+      ||messages.find(msg=>Number(msg.msgSeq)===Number(jump.localId))
+      ||messages.find(sameTime)
+    if(!found)return
+    pendingJump.current=null
+    const token=idOf(found)
+    setHighlightId(token)
+    requestAnimationFrame(()=>{
+      const node=listRef.current?.querySelector(`[data-msg-key="${CSS.escape(token)}"]`)
+      node?.scrollIntoView({block:'center'})
+      window.setTimeout(()=>setHighlightId(current=>current===token?'':current),2600)
+    })
+  }, [messages])
 
   /**
    * Issue #300: 这个预览弹窗本身是 framer-motion 自定义模态，z-index 在更外层 Radix
@@ -443,34 +506,35 @@ export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, 
 
         {/* Filters - single compact row */}
         <div className="px-6 py-3 flex items-center gap-3 flex-shrink-0 flex-wrap">
-          {/* Time range */}
-          <div className="flex items-center gap-2">
+          {/* Time range: one calendar+clock control instead of two date boxes */}
+          <div className="flex items-center gap-2 flex-wrap">
             <CalendarIcon className="w-3.5 h-3.5 text-muted-foreground" />
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => { setStartDate(e.target.value); validateTimeRange(e.target.value, endDate) }}
-              className="px-2.5 py-1 text-xs bg-transparent text-foreground rounded-full"
+            <DateRangePicker
+              startTime={startStamp?toRangeValue(startStamp):''}
+              endTime={endStamp?toRangeValue(endStamp):''}
+              onChange={(start,end)=>{
+                setStartStamp(start?fromRangeValue(start,'start'):undefined)
+                setEndStamp(end?fromRangeValue(end,'end'):undefined)
+                setTimeRangeError(null)
+              }}
+              emptyLabel="全部时间（不限制）"
             />
-            <span className="text-muted-foreground/40 text-xs">—</span>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => { setEndDate(e.target.value); validateTimeRange(startDate, e.target.value) }}
-              className="px-2.5 py-1 text-xs bg-transparent text-foreground rounded-full"
-            />
-            <Button 
-              variant="outline" 
+            <Button
+              variant="outline"
               size="sm"
               onClick={handleTimeRangeChange}
-              disabled={(!startDate && !endDate) || !!timeRangeError}
+              disabled={(!startStamp&&!endStamp) || !!timeRangeError}
               className="rounded-full h-7 text-xs px-3"
             >
               筛选
             </Button>
-            {(startDate || endDate) && (
+            {(startStamp||endStamp) && (
               <button
-                onClick={() => { setStartDate(""); setEndDate(""); setTimeRangeError(null); currentFilter.current={...currentFilter.current,startTime:0,endTime:undefined}; setCurrentPage(1); fetchMessages(1) }}
+                onClick={() => {
+                  setStartStamp(undefined);setEndStamp(undefined);setTimeRangeError(null)
+                  currentFilter.current={...currentFilter.current,startTime:0,endTime:undefined}
+                  setCurrentPage(1);fetchMessages(1)
+                }}
                 className="text-xs text-muted-foreground hover:text-foreground transition-colors"
               >
                 清除
@@ -511,7 +575,7 @@ export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, 
         </div>
 
         {/* Messages */}
-        <div className="flex-1 min-h-0 overflow-y-auto">
+        <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto">
           <div className="max-w-4xl mx-auto px-6 py-4">
             {loading && (
               <div className="flex flex-col items-center justify-center py-20">
@@ -536,16 +600,18 @@ export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, 
             {!loading && !error && messages.length > 0 && (
               <div className="space-y-1">
                 {messages.map((msg, idx) => {
-                  if(msg.isSystem)return <div key={`${msg.msgId}-${idx}`} title={format(new Date(msg.msgTime*1000),'yyyy-MM-dd HH:mm:ss')} className="px-6 py-2 text-center text-xs text-muted-foreground/70 whitespace-pre-wrap [overflow-wrap:anywhere]">{formatMessageElements(msg.elements)}</div>
+                  if(msg.isSystem)return <div key={`${msg.msgId}-${idx}`} data-msg-key={String(msg.msgId)} title={formatBeijing(msg.msgTime,{seconds:true})} className={cn("px-6 py-2 text-center text-xs text-muted-foreground/70 whitespace-pre-wrap [overflow-wrap:anywhere]",highlightId===String(msg.msgId)&&"bg-amber-500/15 rounded-lg ring-1 ring-amber-500/40")}>{formatMessageElements(msg.elements)}</div>
                   const isFromSelf = msg.sendType === 1
                   const title = typeof msg.richContent?.title === 'string' ? msg.richContent.title.trim() : ''
                   const bodyText = msg.elements.map(element => element.textElement?.content || '').join('').trim()
                   return (
                     <div
                       key={`${msg.msgId}-${idx}`}
+                      data-msg-key={String(msg.msgId)}
                       className={cn(
                         "flex gap-3 px-4 py-3 rounded-xl transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02]",
-                        isFromSelf && "bg-black/[0.02] dark:bg-white/[0.02]"
+                        isFromSelf && "bg-black/[0.02] dark:bg-white/[0.02]",
+                        highlightId===String(msg.msgId) && "bg-amber-500/15 ring-1 ring-amber-500/40"
                       )}
                     >
                       <Avatar className="w-8 h-8 flex-shrink-0 rounded-full">
@@ -560,14 +626,18 @@ export function MessagePreviewModal({ open, onClose, chat, onExport, onRefresh, 
                             {msg.sendMemberName || msg.sendNickName || `用户${msg.senderUin}`}
                           </span>
                           <span className="text-xs text-muted-foreground/50">
-                            {format(new Date(msg.msgTime * 1000), 'MM-dd HH:mm')}
+                            {formatBeijing(msg.msgTime).slice(5)}
                           </span>
                         </div>
                         {msg.richContent?.forward?<ForwardPreview record={msg.richContent.forward}/>:<div className="text-sm text-foreground/80 [overflow-wrap:anywhere] leading-relaxed">
                           {msg.richContent?.media&&<LocalMediaPreview key={msg.msgId+':'+revision} hint={msg.richContent.media} onRefresh={onRefresh} refreshing={refreshing}/>}
                           {(!msg.richContent?.media||!/^\[(?:图片|动画表情|语音.*)\]$/.test(msg.elements[0]?.textElement?.content||''))&&formatMessageElements(msg.elements)}
                           {title&&title!==bodyText&&<span className="block mt-1 font-medium">{title}</span>}
-                          {msg.richContent?.reply&&<span className="block mt-2 pl-3 border-l-2 border-primary/30 text-xs text-muted-foreground whitespace-pre-wrap [overflow-wrap:anywhere]">{msg.richContent.reply.sender}：<WeChatText text={msg.richContent.reply.text}/></span>}
+                          {msg.richContent?.reply&&<button type="button"
+                            onClick={()=>void jumpToQuote(msg.richContent.reply)}
+                            title="定位到被引用的原始消息"
+                            className="block w-full text-left mt-2 pl-3 border-l-2 border-primary/30 text-xs text-muted-foreground whitespace-pre-wrap [overflow-wrap:anywhere] hover:border-primary/60 hover:text-foreground transition-colors">
+                            {msg.richContent.reply.sender}：<WeChatText text={msg.richContent.reply.text}/></button>}
                           {msg.richContent?.miniprogram&&<span className="block text-xs text-muted-foreground">小程序 · {msg.richContent.source_name} · {msg.richContent.miniprogram.page_path}</span>}
                         </div>}
                       </div>

@@ -112,6 +112,12 @@ export function StoragePage({
               <div className="break-all text-[11px]">{root.path}</div><p className="text-[11px]">快照 {formatBytes(root.categories?.archives||0)} · 媒体缓存 {formatBytes(root.categories?.["media-cache"]||0)} · 头像 {formatBytes(root.categories?.["avatar-cache"]||0)} · 预览 {formatBytes(root.categories?.previews||0)}</p>
             </div>
           ))}
+          {data?.ai && (
+            <div>
+              <span>AI 知识库 {formatBytes(data.ai.bytes)}</span>
+              <div className="break-all text-[11px]">{data.ai.active || data.ai.path}</div>
+            </div>
+          )}
         </div>
       </div>
       <div className="storage-limit space-y-3">

@@ -8,17 +8,26 @@ export interface DateRangePickerProps {
   className?:string
   emptyLabel?:string
   disabled?:boolean
+  /** Lets the host page dim/blur content while the calendar is open. */
+  onModalChange?:(open:boolean)=>void
 }
 
 /** Identical calendar and clock controls in the desktop and offline HTML. */
-export function DateRangePicker({startTime='',endTime='',onChange,className,emptyLabel,disabled}:DateRangePickerProps){
-  const host=useRef<HTMLDivElement>(null),callback=useRef(onChange)
-  callback.current=onChange
+export function DateRangePicker({startTime='',endTime='',onChange,className,emptyLabel,disabled,onModalChange}:DateRangePickerProps){
+  const host=useRef<HTMLDivElement>(null),callback=useRef(onChange),modal=useRef(onModalChange)
+  callback.current=onChange;modal.current=onModalChange
   useEffect(()=>{
     const element=document.createElement('moect-date-range')
-    const changed=(event:Event)=>{const {start,end}=(event as CustomEvent).detail;callback.current?.(start,end)}
-    element.addEventListener('range-change',changed);host.current?.append(element)
-    return()=>{element.removeEventListener('range-change',changed);element.remove()}
+    const changed=(event:Event)=>{const detail=(event as CustomEvent).detail||{};callback.current?.(detail.start||'',detail.end||'')}
+    const opened=(event:Event)=>modal.current?.(!!(event as CustomEvent).detail?.open)
+    element.addEventListener('range-change',changed)
+    element.addEventListener('moect-calendar-modal',opened)
+    host.current?.append(element)
+    return()=>{
+      element.removeEventListener('range-change',changed)
+      element.removeEventListener('moect-calendar-modal',opened)
+      element.remove()
+    }
   },[])
   useEffect(()=>{
     const element=host.current?.firstElementChild

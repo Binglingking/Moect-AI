@@ -4,6 +4,7 @@ import {formatBytes} from './formatBytes'
 import {Button} from '@/components/ui/button'
 import {Badge} from '@/components/ui/badge'
 import {Progress} from '@/components/ui/progress'
+import {ConnectSteps} from './ConnectSteps'
 
 const active=(s:string)=>s==='running'||s==='queued'
 const names:Record<string,string>={queued:'等待中',running:'进行中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'}
@@ -18,7 +19,8 @@ export function TaskRow({task:t,compact=false,onAction,onDelete}:{task:any,compa
   <div className={'min-w-0 flex-1'+(compact?' flex items-center gap-3':'')}>
    <div className="flex items-center gap-2 min-w-0"><span className="text-sm font-medium text-foreground truncate">{t.title}</span>{badge}{t.demo&&<Badge variant="secondary">演示</Badge>}</div>
    <div className={compact?'flex items-center gap-3 text-xs text-muted-foreground':'mt-0.5 flex flex-wrap items-center gap-3 text-xs text-muted-foreground/50'}>{metadata}</div>
-   {active(t.status)&&<div className="mt-1.5 flex items-center gap-2"><Progress value={t.progress} className="h-1.5 rounded-full flex-1 max-w-[240px]"/><span className="text-xs font-medium text-muted-foreground/50 tabular-nums">{t.progress}%</span></div>}
+   {t.kind==='connect'?(active(t.status)||t.status==='failed'||t.status==='completed')&&!compact&&<ConnectSteps task={t}/>
+     :active(t.status)&&<div className="mt-1.5 flex items-center gap-2"><Progress value={t.progress} className="h-1.5 rounded-full flex-1 max-w-[240px]"/><span className="text-xs font-medium text-muted-foreground/50 tabular-nums">{t.progress}%</span></div>}
    {(!compact&&(t.kind!=='export'||t.status==='failed'||active(t.status)))&&<div className={'mt-1.5 text-xs '+(t.status==='failed'?'text-red-600':'text-muted-foreground/50')}>{t.detail}</div>}
   </div>
   <div className="ml-3 flex items-center gap-1.5 flex-shrink-0">

@@ -64,6 +64,37 @@ class CoreTests(unittest.TestCase):
         rows=list(self.archive.messages(SESSION,{'start':1800000001,'end':1800000001}))
         self.assertEqual(len(rows),4)
 
+    def test_anchor_page_finds_the_exact_message_in_both_shards(self):
+        """A citation jump must land on the page that really holds the row."""
+        rows=list(self.archive.messages(SESSION))
+        self.assertEqual(len(rows),1050)
+        for target in (rows[0],rows[7],rows[500],rows[1049]):
+            found=self.archive.anchor_page(SESSION,(target['create_time'],target['shard'],target['local_id']))
+            self.assertTrue(found['found'])
+            page,total=self.archive.numbered_page(SESSION,{},found['page'],50)
+            self.assertEqual(total,1050)
+            self.assertTrue(any(row['local_id']==target['local_id'] and row['shard']==target['shard']
+                                for row in page))
+
+    def test_quote_locates_the_referenced_message(self):
+        """A reply card only has the quoted server id, not a local row id."""
+        rows=list(self.archive.messages(SESSION))
+        target=next(row for row in rows if row['server_id']=='600')
+        found=self.archive.locate_quote(SESSION,'600',target['create_time'])
+        self.assertTrue(found['found'])
+        self.assertEqual(found['local_id'],target['local_id'])
+        self.assertEqual(found['shard'],target['shard'])
+
+    def test_quote_for_a_deleted_message_reports_not_found(self):
+        found=self.archive.locate_quote(SESSION,'999999999',0)
+        self.assertFalse(found['found'])
+
+    def test_anchor_page_reports_missing_message_without_guessing(self):
+        # The preview would otherwise open page 1 and silently show the wrong
+        # content; the caller needs to know the anchor could not be resolved.
+        found=self.archive.anchor_page(SESSION,(1800000125,0,999999))
+        self.assertFalse(found['found'])
+
     def test_export_formats_and_safe_html_chunks(self):
         out=self.root/'out';out.mkdir()
         assets=Path(__file__).parent.parent/'ui'

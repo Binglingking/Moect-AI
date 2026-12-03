@@ -29,3 +29,12 @@ signing-key.pem
 *private*.pem
 publisher-state/
 /ui-publisher/
+
+# Local application data and database journals.
+/MoectData/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm

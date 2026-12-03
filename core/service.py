@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import uuid
 import base64
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ from .archive_packaging import public_options, update_options, export_options, p
 from .diagnostics import ConnectionProblem, environment
 from . import storage
 from wx4.forward import build_forward
+from .ai_bridge import AiBridge
 
 SORT_FIELDS=('frequentExport','name','memberCount','id','lastActivity','exportedCount')
 
@@ -155,6 +157,8 @@ class Service:
         self._startup_reconnect_allowed = self.config['tutorials_seen']['app']==TUTORIAL_REVISION
         from .online import OnlineChannel
         self.online=OnlineChannel(self)
+        # Lazy and failure-isolated: constructing the bridge never imports ``ai``.
+        self.ai=AiBridge(self)
         if self._startup_storage_limit:
             self._schedule_storage_check(10)
 
@@ -225,7 +229,7 @@ class Service:
     def state(self):
         with self.lock:
             lib = self.library
-            return {'version':VERSION, 'theme':self.config['theme'],
+            payload = {'version':VERSION, 'theme':self.config['theme'],
                     'online':self.online.status(),
                     'session_sort':dict(self.config['session_sort']),
                     'accent':self.config['accent'],'accents':accent_choices(),'appearance':self.appearance(),
@@ -241,6 +245,11 @@ class Service:
                                    data_revision=hashlib.sha256((lib.get('root','')+lib.get('assets_revision','')+lib.get('media_revision','')).encode()).hexdigest()[:16],
                                    imported_at=lib.get('imported_at','')) if lib else None,
                     'tasks': [self.public_task(t) for t in reversed(self.config['tasks'])]}
+        # Never call into the AI module while holding the service lock: the AI
+        # bridge takes this same lock (archive identity), and the two locks are
+        # otherwise acquired in opposite order, which deadlocked the UI.
+        payload['ai'] = self.ai.summary()
+        return payload
 
     @staticmethod
     def public_task(t):
@@ -474,19 +483,50 @@ class Service:
             self._check(job)
             with self.lock:
                 if epoch!=self._library_epoch:raise Cancelled()
+        started = time.monotonic()
+
+        def report(stage, ratio, detail, progress=None):
+            """Publish stage + within-stage progress so the UI can show steps.
+
+            A single 0-100 number could not say whether a slow connect was
+            scanning memory, decrypting, or stuck. Each phase now reports its
+            own ratio plus the time spent so far.
+            """
+            check_connection()
+            ratio = max(0.0, min(1.0, float(ratio)))
+            values = {'stage': stage, 'stage_progress': round(ratio * 100),
+                      'elapsed': round(time.monotonic() - started, 1),
+                      'detail': str(detail)[:120]}
+            if progress is not None:
+                values['progress'] = progress
+            self._update(job, **values)
         def work():
             from wx4 import key, decrypt
             check_connection()
             slot = self.storage_root/'archives'/account_id
             slot.mkdir(parents=True, exist_ok=True)
             keys_file = slot/'keys.json'
-            self._update(job, progress=8, stage='keys', diagnostic=environment(key.find_weixin_processes()), detail='正在获取本机微信的读取凭据…')
+            tasks_total = 0
+            tasks_done = 0
+            self._update(job, diagnostic=environment(key.find_weixin_processes()))
+            report('keys', 0, '正在定位微信进程…', progress=4)
             def key_progress(message):
+                nonlocal tasks_done
                 check_connection()
+                # Surface the extractor's own messages: the key scan reads a
+                # gigabyte of process memory and used to sit at 8% for many
+                # seconds, which looked like a hang. Each message is one step.
+                text = str(message or '').strip()
+                if not text or text == job.get('detail'):
+                    return
+                tasks_done += 1
+                ratio = min(0.95, tasks_done / max(tasks_done + 1, 8))
+                report('keys', ratio, text, progress=4 + int(ratio * 32))
             ex = key.KeyExtractor(account['db_storage'], progress=key_progress,cancel=check_connection)
             ex.extract(save_to=str(keys_file))
             check_connection()
             keys = {k:v for k,v in key.load_keys(str(keys_file)).items() if not k.startswith('_')}
+            report('keys', 1, f'已取得 {len(keys)} 个数据库的读取凭据', progress=36)
             if not keys:
                 if not ex.db_files:
                     raise ConnectionProblem('所选账号目录没有可读取的微信 4.x 数据库，请检查数据位置和权限。', 'no_databases')
@@ -495,14 +535,46 @@ class Service:
                     raise ConnectionProblem('检测到微信，但读取微信进程被拒绝。请以与微信相同的权限运行 Moect。', 'process_access_denied', {'denied_processes': denied})
                 raise ConnectionProblem('未取得与所选数据库匹配的读取凭据。请确认登录账号与目录一致；当前微信版本也可能改变了凭据的内存布局，可导出诊断信息排查。恢复图片不会解决数据库连接问题。', 'no_matching_keys', {'database_count': len(ex.db_files)})
             destination = slot/('snapshot_'+job['id'][:12])
-            self._update(job, progress=45, stage='snapshot', detail='正在创建本地聊天快照…')
+            report('decrypt', 0, '正在整理聊天数据库…', progress=38)
             n = 0
+            done_lock = threading.Lock()
+            seen = set()
+            floor = {'ratio': 0.0}
+
+            def advance(ratio, detail):
+                """Byte progress and completion counts both feed one stage.
+
+                They measure different things (bytes vs databases), so taking
+                the larger keeps the bar from jumping backwards when a report
+                about a *small* database finishing arrives after byte progress
+                already moved ahead.
+                """
+                with done_lock:
+                    floor['ratio'] = max(floor['ratio'], min(1.0, ratio))
+                    value = floor['ratio']
+                report('decrypt', value, detail, progress=38 + int(value * 50))
+
             def dec_progress(message):
                 nonlocal n
-                check_connection(); n += 1
-                self._update(job, progress=min(90, 45+int(45*n/max(1,len(keys)))), detail='正在整理聊天数据库…')
+                check_connection()
+                text = str(message or '').strip()
+                # Databases are decrypted in parallel, so count distinct
+                # completions instead of incrementing a shared counter.
+                with done_lock:
+                    if text not in seen:
+                        seen.add(text)
+                        n = len(seen)
+                    finished = n
+                advance(finished / max(1, len(keys)), text or '正在整理聊天数据库…')
+
+            def dec_bytes(done, total):
+                # Per 4 MB block: without this a single 700 MB database kept
+                # the bar at 0% for several seconds.
+                advance(min(0.99, float(done) / float(total or 1)), '正在整理聊天数据库…')
             try:
-                res = decrypt.decrypt_all(keys, account['db_storage'], str(destination), progress=dec_progress,cancel=check_connection)
+                res = decrypt.decrypt_all(keys, account['db_storage'], str(destination),
+                                          progress=dec_progress, cancel=check_connection,
+                                          on_bytes=dec_bytes)
                 check_connection()
                 required = {'会话库': bool(list(destination.rglob('session.db'))), '消息库': bool(list(destination.rglob('message_*.db')))}
                 missing = [name for name, present in required.items() if not present]
@@ -515,9 +587,10 @@ class Service:
                 except ValueError as error:
                     raise ConnectionProblem('聊天快照未能通过数据库校验，请重新连接或导出诊断文件。',
                                             'snapshot_invalid', {'resolved_databases': len(keys), 'failed_databases': len(res['failed'])}) from error
-                self._update(job, stage='load')
+                report('load', 0, '正在校验快照…', progress=90)
                 lib = dict(name=account['dir_name'], root=str(destination), wxid=account['wxid'],
                            account_dir=account['path'], storage_root=str(self.storage_root), imported_at=datetime.now().strftime('%Y-%m-%d %H:%M'))
+                report('load', 0.4, '正在读取会话列表…', progress=94)
                 archive = Archive(lib)
                 try:
                     sessions = archive.sessions()
@@ -525,6 +598,7 @@ class Service:
                     self.hydrate_profile(archive,lib)
                     self._update(job,title='连接微信 · '+lib['name'])
                 finally: archive.close()
+                report('load', 1, f'已读取 {len(sessions)} 个会话', progress=98)
                 failed = len(res['failed'])
                 resolved={name.replace('\\','/') for name in keys}
                 missing_media=sum(Path(item['rel']).name.startswith('media_') and item['rel'].replace('\\','/') not in resolved for item in ex.db_files)
@@ -534,6 +608,7 @@ class Service:
                     self._moments_preview_cache.clear()
                     self._demo_previous = None
                     self.library = lib; self.config['library'] = lib
+                self._prune_snapshots(slot, keep=destination)
                 self._update(job, diagnostic={**job.get('diagnostic',{}),'media_databases_missing':missing_media},
                              detail='已连接，找到 %d 个会话%s%s' % (len(sessions), ('；%d 个数据库未能处理' % failed) if failed else '',
                                 ('；%d 个语音数据库尚无可用读取凭据，部分语音可能缺失' % missing_media) if missing_media else ''))
@@ -542,6 +617,38 @@ class Service:
                 raise
         self._submit_jobs([(job, work)])
         return {'job':job['id']}
+
+    def _prune_snapshots(self, slot, keep, retain=1):
+        # Delete old chat snapshots so they cannot pile up.
+        #
+        # Every connect writes a full copy of the message databases. Without
+        # pruning, 11 snapshots had accumulated at ~29 GB. Keep the snapshot
+        # that was just activated plus one previous copy for rollback.
+        try:
+            folders = [p for p in Path(slot).glob("snapshot_*") if p.is_dir()]
+        except OSError:
+            return 0
+        protected = set()
+        for candidate in (keep, (self.library or {}).get("root")):
+            if candidate:
+                try:
+                    protected.add(Path(candidate).resolve())
+                except (OSError, ValueError):
+                    pass
+        others = []
+        for folder in folders:
+            try:
+                if folder.resolve() in protected:
+                    continue
+                others.append((folder.stat().st_mtime, folder))
+            except OSError:
+                continue
+        others.sort(reverse=True)
+        removed = 0
+        for _stamp, folder in others[retain:]:
+            shutil.rmtree(folder, ignore_errors=True)
+            removed += 1
+        return removed
 
     def sessions(self):
         with self.lock:lib=self.library
@@ -1123,6 +1230,10 @@ class Service:
             return {'seen':target[kind]==TUTORIAL_REVISION}
 
     def call(self, action, payload):
+        # AI actions are isolated behind their own prefix. Original handlers
+        # below are never affected by AI failures.
+        if isinstance(action, str) and action.startswith('ai_'):
+            return self.ai.call(action, payload if isinstance(payload, dict) else {})
         handlers={'state':self.state, 'demo':self.demo, 'return_from_demo':self.return_from_demo,'detect':self.detect,
                   'startup_reconnect':self.startup_reconnect, 'reconnect':self.reconnect,'logout':self.logout,
                   'avatar':lambda:self.avatar(payload.get('url')),
@@ -1166,3 +1277,7 @@ class Service:
             for event in self.events.values(): event.set()
             self.pool.shutdown(wait=False,cancel_futures=True)
             self.save()
+        # Close AI outside the service lock: the bridge may still need this
+        # lock to resolve the archive identity, and holding both risks a
+        # deadlock while an index job is running.
+        self.ai.close()

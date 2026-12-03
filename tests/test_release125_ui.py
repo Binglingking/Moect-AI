@@ -201,6 +201,214 @@ class Release125UiTests(unittest.TestCase):
         self.assertEqual(page.get_by_role('link',name='https://example.com/quoted',exact=True).count(),1)
         self.assertEqual(errors,[])
 
+
+    def test_ai_analysis_uses_one_range_and_citations_jump_to_the_message(self):
+        page,errors=self.app()
+        page.evaluate('''()=>{
+          const invoke=window.pywebview.api.invoke;
+          window.__aiAnalyze=null;window.__aiLocate=null;
+          window.pywebview.api.invoke=async(action,payload={})=>{
+            if(action==='ai_state')return {result:{enabled:true,
+              privacy:{local_only:true,cloud_enabled:false,cloud_consent:false},
+              model:{models:[{id:'m',name:'本地模型',model:'qwen2.5:7b',local:true}],active_model:'m'},
+              index:{messages:120,chunks:12,sessions:2},job:{phase:'idle'},log:[]}};
+            if(action==='ai_catalog')return {result:{catalog:[
+              {session:'friend',display:'普通好友',is_group:false},
+              {session:'sample@chatroom',display:'合成群',is_group:true}]}};
+            if(action==='ai_analyze'){
+              window.__aiAnalyze=payload;
+              return {result:{period:{start:0,end:0,label:'全部时间'},
+                coverage:{sessions:['friend'],names:['普通好友'],requested:1,found:1,
+                  matched:120,sample:120,sampled:false,truncated:false,windows:2,
+                  start:1800000000,end:1800086400},
+                stats:{messages:120,days:2,per_day:60,peak_hour:10,links:0,
+                  first_time:'2027-01-15 08:00',last_time:'2027-01-16 08:00',by_day:[]},
+                participants:[],topics:[],todos:[],stances:[],shifts:[],events:[],
+                citations:[{index:1,session:'friend',name:'普通好友',display:'普通好友',
+                  senders:'林间',start_time:1800000000,start_label:'2027-01-15 08:00',
+                  excerpt:'被引用的原始消息',
+                  anchors:[{session:'friend',display:'普通好友',local_id:7,shard:0,time:1800000000}]}],
+                narrative:'',notice:'',model:{name:'本地模型',local:true}}};
+            }
+            if(action==='ai_locate'){
+              window.__aiLocate=payload.anchor;
+              return {result:{session:'friend',display:'普通好友',is_group:false,
+                local_id:payload.anchor.local_id,shard:0,time:payload.anchor.time,
+                page:1,offset:0,found:true,total:1,exact:true,time_label:'2027-01-15 08:00:00'}};
+            }
+            if(action==='qce_preview')return {result:{messages:[{msgId:'0_7_7',msgSeq:7,
+              msgTime:1800000000,senderUid:'friend',senderUin:'',senderAvatar:'',
+              richContent:{},elements:[{textElement:{content:'被引用的原始消息'}}],
+              sendType:0,peerUin:'friend',chatType:1,subMsgType:0,sendNickName:'林间'}],
+              totalCount:1,currentPage:1,totalPages:1,hasNext:false}};
+            return invoke(action,payload);
+          };
+        }''')
+        page.evaluate("window.__wce.setTab('ai')")
+        page.get_by_role('button',name='聊天分析',exact=False).click()
+        page.get_by_text('分析目标',exact=True).wait_for()
+        # One control instead of the old day/week/month buttons and two dates.
+        self.assertEqual(page.locator('input[type=date]').count(),0)
+        self.assertEqual(page.get_by_role('button',name='今天',exact=True).count(),0)
+        page.get_by_role('button',name='开始分析',exact=False).click()
+        page.wait_for_function('window.__aiAnalyze!==null')
+        payload=page.evaluate('window.__aiAnalyze')
+        self.assertNotIn('period',payload)
+        self.assertNotIn('start',payload['scope'])
+        self.assertNotIn('end',payload['scope'])
+        page.get_by_text('实际时间',exact=False).wait_for()
+        page.get_by_role('button',name='定位到 普通好友 的原始消息',exact=False).click()
+        page.wait_for_function('window.__aiLocate!==null')
+        anchor=page.evaluate('window.__aiLocate')
+        self.assertEqual(anchor['local_id'],7)
+        self.assertEqual(anchor['session'],'friend')
+        page.wait_for_function("document.querySelector('[data-msg-key=\"0_7_7\"]')!==null")
+        self.assertEqual(errors,[])
+
+    def test_ai_page_keeps_analysis_after_jumping_to_a_cited_message(self):
+        """Jumping to a citation must not destroy the analysis the user ran."""
+        page,errors=self.app()
+        page.evaluate('''()=>{
+          const invoke=window.pywebview.api.invoke;
+          window.__locates=0;
+          window.pywebview.api.invoke=async(action,payload={})=>{
+            if(action==='ai_state')return {result:{enabled:true,
+              privacy:{local_only:true,cloud_enabled:false,cloud_consent:false},
+              model:{models:[{id:'m',name:'本地模型',model:'qwen2.5:7b',local:true}],active_model:'m'},
+              index:{messages:99,chunks:9,sessions:1},job:{phase:'idle'},log:[]}};
+            if(action==='ai_catalog')return {result:{catalog:[{session:'friend',display:'普通好友',is_group:false}]}};
+            if(action==='ai_analyze')return {result:{period:{start:0,end:0,label:'全部时间'},
+              coverage:{sessions:['friend'],names:['普通好友'],requested:1,found:1,matched:99,
+                sample:99,sampled:false,truncated:false,windows:1,start:1800000000,end:1800086400},
+              stats:{messages:99,days:1,per_day:99,peak_hour:10,links:0,
+                first_time:'2027-01-15 08:00',last_time:'2027-01-15 09:00',by_day:[]},
+              participants:[],topics:[],todos:[],stances:[],shifts:[],events:[],
+              citations:[{index:1,session:'friend',name:'普通好友',display:'普通好友',
+                senders:'林间',start_time:1800000000,start_label:'2027-01-15 08:00',
+                excerpt:'被引用的原始消息',
+                anchors:[{session:'friend',display:'普通好友',local_id:7,shard:0,time:1800000000}]}],
+              narrative:'',notice:'',model:{name:'本地模型',local:true}}};
+            if(action==='ai_locate'){window.__locates++;return {result:{session:'friend',
+              display:'普通好友',is_group:false,local_id:7,shard:0,time:1800000000,
+              page:1,offset:0,found:true,total:1,exact:true,time_label:'2027-01-15 08:00:00'}};}
+            if(action==='qce_preview')return {result:{messages:[{msgId:'0_7_7',msgSeq:7,
+              msgTime:1800000000,senderUid:'friend',senderUin:'',senderAvatar:'',
+              richContent:{},elements:[{textElement:{content:'被引用的原始消息'}}],
+              sendType:0,peerUin:'friend',chatType:1,subMsgType:0,sendNickName:'林间'}],
+              totalCount:1,currentPage:1,totalPages:1,hasNext:false}};
+            return invoke(action,payload);
+          };
+        }''')
+        page.evaluate("window.__wce.setTab('ai')")
+        page.get_by_role('button',name='聊天分析',exact=False).click()
+        page.get_by_role('button',name='开始分析',exact=False).click()
+        page.get_by_text('实际读取',exact=False).wait_for()
+        page.get_by_role('button',name='定位到 普通好友 的原始消息',exact=False).click()
+        page.wait_for_function('window.__locates===1')
+        page.wait_for_function("document.querySelector('[data-msg-key=\"0_7_7\"]')!==null")
+        page.evaluate("window.__wce.closePreview()")
+        page.evaluate("window.__wce.setTab('ai')")
+        # The result and inputs must survive the round trip.
+        page.get_by_text('实际读取',exact=False).wait_for()
+        page.get_by_text('活跃天数',exact=False).wait_for()
+        page.get_by_role('button',name='开始分析',exact=False).wait_for()
+        self.assertEqual(page.locator('input[type=date]').count(),0)
+        self.assertEqual(errors,[])
+
+    def test_ai_tabs_keep_analysis_and_report_draft_when_switching(self):
+        """Switching AI sub-tabs must not discard work already produced."""
+        page,errors=self.app()
+        page.evaluate('''()=>{
+          const invoke=window.pywebview.api.invoke;
+          window.pywebview.api.invoke=async(action,payload={})=>{
+            if(action==='ai_state')return {result:{enabled:true,
+              privacy:{local_only:true,cloud_enabled:false,cloud_consent:false},
+              model:{models:[{id:'m',name:'本地模型',model:'qwen2.5:7b',local:true}],active_model:'m'},
+              index:{messages:88,chunks:8,sessions:1},job:{phase:'idle'},log:[]}};
+            if(action==='ai_catalog')return {result:{catalog:[{session:'friend',display:'普通好友',is_group:false}]}};
+            if(action==='ai_analyze')return {result:{period:{start:0,end:0,label:'全部时间'},
+              coverage:{sessions:['friend'],names:['普通好友'],requested:1,found:1,matched:88,
+                sample:88,sampled:false,truncated:false,windows:1,start:1800000000,end:1800086400},
+              stats:{messages:88,days:1,per_day:88,peak_hour:10,links:0,
+                first_time:'2027-01-15 08:00',last_time:'2027-01-15 09:00',by_day:[]},
+              participants:[],topics:[],todos:[],stances:[],shifts:[],events:[],
+              citations:[],narrative:'',notice:'',model:{name:'本地模型',local:true}}};
+            if(action==='ai_report_generate')return {result:{markdown:'# 周报草稿 正文内容',
+              spec:{title:'聊天周报'},citations:[],note:''}};
+            if(action==='ai_report_list')return {result:{reports:[]}};
+            return invoke(action,payload);
+          };
+        }''')
+        page.evaluate("window.__wce.setTab('ai')")
+        page.get_by_role('button',name='聊天分析',exact=False).click()
+        page.get_by_role('button',name='开始分析',exact=False).click()
+        page.get_by_text('实际读取',exact=False).wait_for()
+        # Switch away and back: the result must still be on screen.
+        page.get_by_role('button',name='智能报告',exact=False).click()
+        page.get_by_role('button',name='生成报告',exact=False).wait_for()
+        page.get_by_role('button',name='聊天分析',exact=False).click()
+        page.get_by_text('实际读取',exact=False).wait_for()
+        page.get_by_text('活跃天数',exact=False).wait_for()
+        # A generated report draft must survive the same round trip.
+        page.get_by_role('button',name='智能报告',exact=False).click()
+        page.get_by_role('button',name='生成报告',exact=False).click()
+        page.locator('[aria-label=\"报告名称\"]').wait_for()
+        page.get_by_role('button',name='聊天分析',exact=False).click()
+        page.get_by_role('button',name='智能报告',exact=False).click()
+        page.locator('[aria-label=\"报告名称\"]').wait_for()
+        self.assertEqual(errors,[])
+
+    def test_analysis_history_lists_opens_and_deletes_saved_results(self):
+        page,errors=self.app()
+        page.evaluate('''()=>{
+          const invoke=window.pywebview.api.invoke;
+          window.__history=[{id:'a1',title:'产品群 · 综合概览',focus:'综合概览',
+            period:'全部时间',summary:'42 条消息 · 全部时间',model:'本地模型',
+            created_at:1800000000,updated_at:1800000100}];
+          window.__opened=[];window.__deleted=[];
+          const analysis=(messages)=>({analysis_id:'a1',
+            period:{start:0,end:0,label:'全部时间'},
+            coverage:{sessions:['friend'],names:['产品群'],requested:1,found:1,matched:messages,
+              sample:messages,sampled:false,truncated:false,windows:1,start:1800000000,end:1800086400},
+            stats:{messages,days:1,per_day:messages,peak_hour:10,links:0,
+              first_time:'2027-01-15 08:00',last_time:'2027-01-15 09:00',by_day:[]},
+            participants:[],topics:[],todos:[],stances:[],shifts:[],events:[],
+            citations:[],narrative:'',notice:'',model:{name:'本地模型',local:true}});
+          window.pywebview.api.invoke=async(action,payload={})=>{
+            if(action==='ai_state')return {result:{enabled:true,
+              privacy:{local_only:true,cloud_enabled:false,cloud_consent:false},
+              model:{models:[{id:'m',name:'本地模型',model:'qwen2.5:7b',local:true}],active_model:'m'},
+              index:{messages:42,chunks:4,sessions:1},job:{phase:'idle'},log:[]}};
+            if(action==='ai_catalog')return {result:{catalog:[{session:'friend',display:'产品群',is_group:false}]}};
+            if(action==='ai_analysis_history')return {result:{analyses:window.__history}};
+            if(action==='ai_analysis_detail'){window.__opened.push(payload.id);
+              return {result:{id:'a1',title:'产品群 · 综合概览',focus:'综合概览',
+                scope:{sessions:['friend'],names:['产品群']},period:'全部时间',
+                summary:'42 条消息 · 全部时间',model:'本地模型',
+                payload:analysis(42),created_at:1800000000,updated_at:1800000100}};}
+            if(action==='ai_analysis_delete'){window.__deleted.push(payload.id);
+              window.__history=window.__history.filter(row=>row.id!==payload.id);
+              return {result:{ok:true}};}
+            if(action==='ai_analyze')return {result:analysis(42)};
+            return invoke(action,payload);
+          };
+        }''')
+        page.evaluate("window.__wce.setTab('ai')")
+        page.get_by_role('button',name='聊天分析',exact=False).click()
+        page.get_by_text('历史分析',exact=True).wait_for()
+        page.get_by_text('产品群 · 综合概览',exact=False).wait_for()
+        # Opening an entry restores its saved result.
+        page.get_by_text('产品群 · 综合概览',exact=False).click()
+        page.wait_for_function('window.__opened.length===1')
+        page.get_by_text('活跃天数',exact=False).wait_for()
+        page.get_by_role('button',name='重新分析',exact=False).wait_for()
+        # Deleting asks for confirmation, then clears the result and the row.
+        page.get_by_role('button',name='删除分析 产品群 · 综合概览',exact=False).click()
+        page.get_by_role('button',name='删除',exact=True).click()
+        page.wait_for_function('window.__deleted.length===1')
+        page.get_by_text('还没有分析记录',exact=False).wait_for()
+        self.assertEqual(errors,[])
+
     def test_theme_icon_loops_on_hover_and_keyboard_focus_and_respects_reduced_motion(self):
         page, errors = self.app()
         page.emulate_media(reduced_motion='no-preference')
@@ -929,8 +1137,15 @@ class Release125UiTests(unittest.TestCase):
         page.wait_for_function('()=>window.__wce.state.library.data_revision==="before"')
         page.evaluate("window.__wce.showPreview('friend')")
         page.get_by_text('旧快照消息',exact=True).wait_for()
-        page.locator('input[type=date]').nth(0).fill('2026-11-01')
-        page.locator('input[type=date]').nth(1).fill('2026-11-14')
+        # The two split date inputs were replaced by one range control. Drive
+        # it through the same custom event a real selection emits, and prove
+        # the old boxes are gone so nobody re-introduces them.
+        self.assertEqual(page.locator('input[type=date]').count(),0)
+        page.evaluate('''()=>{
+          const picker=document.querySelector('moect-date-range')
+          picker.dispatchEvent(new CustomEvent('range-change',{bubbles:true,composed:true,
+            detail:{start:'2026-11-01T00:00',end:'2026-11-14T23:59'}}))
+        }''')
         page.get_by_placeholder('搜索消息内容...').fill('保留筛选')
         page.get_by_placeholder('搜索消息内容...').press('Enter')
         page.wait_for_function('()=>window.__previewReads===2')

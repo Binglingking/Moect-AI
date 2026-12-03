@@ -31,6 +31,8 @@ class Api:
             if not isinstance(action,str) or not isinstance(payload or {},dict):raise ValueError('请求无效')
             payload=payload or {}
             bounded = {k: v for k, v in payload.items() if k != 'sessions'} if action == 'export' else payload
+            if action == 'ai_report_save':
+                bounded = {k: v for k, v in payload.items() if k != 'markdown'}
             if len(json.dumps(bounded))>100000:raise ValueError('请求过大')
             svc=self._service;window=self._window
             if action.startswith('window_'):
@@ -155,7 +157,10 @@ def main():
     def launch():
         if args.smoke:
             if not window.events._pywebviewready.wait(30):return
-            from tests.edge_smoke import run
+            if 'ai' in Path(args.smoke).name.lower():
+                from tests.ai_ui_smoke import run
+            else:
+                from tests.edge_smoke import run
             run(window,api,Path(args.smoke))
     webview.start(launch,gui='edgechromium',private_mode=True,http_server=False,
                   storage_path=str(service.root/'webview2'))
