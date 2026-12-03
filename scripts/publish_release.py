@@ -23,7 +23,7 @@ from core.version import VERSION  # noqa: E402
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('directory',type=Path)
-    parser.add_argument('--repository',default='mofan6/Moect')
+    parser.add_argument('--repository',default='Binglingking/Moect-AI')
     parser.add_argument('--checksums',type=Path,help='Optionally publish a checksum file for the two client products.')
     args=parser.parse_args()
     owner,name=args.repository.split('/')

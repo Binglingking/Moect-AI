@@ -61,4 +61,4 @@ python -m venv .venv
 
 欢迎通过 [Issues](https://github.com/Binglingking/Moect-AI/issues) 反馈问题或提出建议。提交代码前请阅读 [贡献指南](CONTRIBUTING.md)。
 
-升级版基于 [mofan6/Moect v1.3.0](https://github.com/mofan6/Moect/tree/v1.3.0)，新增聊天知识库、AI 助手、聊天分析和智能报告，并继续按 [GPL-3.0](LICENSE) 发布。原始著作权、依赖与素材来源见 [第三方声明](THIRD_PARTY_NOTICES.md)。Moect 是独立的社区项目，与微信及腾讯无官方隶属关系。
+Moect AI升级版基于 Moect 1.3.0 修改，并于 2026-12-03 公开发布。新增聊天知识库、AI 助手、聊天分析和智能报告，按 [GPL-3.0](LICENSE) 分发。原始著作权、依赖与素材来源见 [第三方声明](THIRD_PARTY_NOTICES.md)。Moect AI 与微信及腾讯无官方隶属关系。

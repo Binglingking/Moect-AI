@@ -29,4 +29,4 @@ HTML 查看器的新交互会应用于新导出的文件。
 
 安装版可覆盖安装升级，便携版可退出软件后将完整程序覆盖到原目录。配置、任务、聊天快照和已有导出文件会继续保留。压缩与加密可在各导出页面的“更多设置”中开启。
 
-[使用指南](https://github.com/mofan6/Moect/blob/v1.2.5/docs/usage.md) · [对应源码](https://github.com/mofan6/Moect/tree/v1.2.5) · [反馈问题](https://github.com/mofan6/Moect/issues)
+[使用指南](usage.md) · [项目首页](../README.md) · [反馈问题](https://github.com/Binglingking/Moect-AI/issues)

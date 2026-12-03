@@ -22,6 +22,6 @@ Windows 10 1809+ / Windows 11 x64，面向 Windows 微信 4.x。微信更新可�
 
 发布前完成静态检查、TypeScript/Vite 构建、PyInstaller 与 Inno Setup 编译。未进行真实微信导出或安装过程测试。安装包尚未进行 Authenticode 签名。
 
-[使用指南](https://github.com/mofan6/Moect/blob/main/docs/usage.md) · [项目介绍](https://github.com/mofan6/Moect) · [反馈问题](https://github.com/mofan6/Moect/issues)
+[使用指南](usage.md) · [项目首页](../README.md) · [反馈问题](https://github.com/Binglingking/Moect-AI/issues)
 
 本项目按 GPL-3.0 发布。

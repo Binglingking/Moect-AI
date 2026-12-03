@@ -24,4 +24,4 @@ Windows 10 1809+ / Windows 11 x64，面向微信 4.x。安装版在缺少 WebVie
 
 25 项合成数据库/资源测试通过，覆盖六种格式、导出桥接、资源跳过与转发引用；后续界面修复完成静态检查和构建。未使用反馈用户的真实聊天记录进行验证，也未执行桌面界面回归测试。
 
-[使用指南](https://github.com/mofan6/Moect/blob/main/docs/usage.md) · [项目首页](https://github.com/mofan6/Moect) · [反馈问题](https://github.com/mofan6/Moect/issues)
+[使用指南](usage.md) · [项目首页](../README.md) · [反馈问题](https://github.com/Binglingking/Moect-AI/issues)

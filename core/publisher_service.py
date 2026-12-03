@@ -91,6 +91,8 @@ class PublisherService(PublicationManagement):
                     raise AuthorSetupError('unreadable_trust','发布中心内置验签配置暂时无法读取，请重新检测；仍失败时重新打开完整程序。') from None
                 except (ValueError,UnicodeError):
                     raise AuthorSetupError('invalid_trust','发布中心内置验签配置格式无效，请使用完整的发布中心程序。') from None
+                if trust == {}:
+                    raise AuthorSetupError('unconfigured_trust','请先为本项目配置独立发布通道，详情见仓库的公告与在线更新指南。')
                 if not isinstance(trust,dict) or not isinstance(trust.get('hosts'),list) or not trust['hosts'] or not all(isinstance(host,str) for host in trust['hosts']):
                     raise AuthorSetupError('invalid_trust','发布中心内置验签配置无效，请使用完整的发布中心程序。')
                 try:web_url(trust.get('endpoint'),set(trust['hosts']))

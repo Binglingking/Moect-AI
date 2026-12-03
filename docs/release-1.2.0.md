@@ -33,4 +33,4 @@ Windows 10 1809 或更新版本、Windows 11 x64，面向 Windows 微信 4.x。�
 
 朋友圈仅导出当前账号在本机已缓存的内容：先在微信手动浏览需要的动态，再回到 Moect 刷新资源快照。资源可用性取决于本地缓存、读取凭据与原始内容的有效性。
 
-[使用指南](https://github.com/mofan6/Moect/blob/v1.2.0/docs/usage.md) · [对应源码](https://github.com/mofan6/Moect/tree/v1.2.0) · [反馈问题](https://github.com/mofan6/Moect/issues)
+[使用指南](usage.md) · [项目首页](../README.md) · [反馈问题](https://github.com/Binglingking/Moect-AI/issues)

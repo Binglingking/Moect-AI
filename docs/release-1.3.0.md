@@ -18,4 +18,4 @@
 
 支持 Windows 10 1809+ / Windows 11，64 位。升级沿用本机已有配置、任务与归档数据。
 
-[使用指南](https://github.com/mofan6/Moect/blob/v1.3.0/docs/usage.md) · [对应源码](https://github.com/mofan6/Moect/tree/v1.3.0) · [反馈问题](https://github.com/mofan6/Moect/issues)
+[使用指南](usage.md) · [项目首页](../README.md) · [反馈问题](https://github.com/Binglingking/Moect-AI/issues)

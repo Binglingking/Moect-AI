@@ -1,5 +1,13 @@
 # Open source attribution
 
+## Moect
+
+Original source: https://github.com/mofan6/Moect/tree/v1.3.0
+
+Base commit: `7498e9f21ab283edb55a5d6a2e17c7ad696cf168`. GPL-3.0. The original copyrights remain with the respective authors and contributors. Moect AI adds chat indexing, question answering, analysis and reporting. The public source release on 2026-12-03 also updates project links and removes the inherited announcement channel configuration.
+
+Earlier contributions retained in the base include [Irk2wd’s fix](https://github.com/mofan6/Moect/pull/9) for image recovery, originally credited in Moect 1.2.8.
+
 ## WeChat built-in game result sprites
 
 The nine unmodified dice and rock-paper-scissors PNG result sprites are bundled

@@ -19,18 +19,20 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from Cryptodome.PublicKey import ECC
 from core.online_protocol import file_hash,sign_feed,verify_feed,version
 from core.publisher_paths import author_root,prepare_author_root
+from core.version import PROJECT_URL
 
 SOURCE=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[1]))
 ROOT=author_root()
 IMAGE=re.compile(r'!\[([^\]]*)\]\(([^\n)]+)\)')
 
 
-def initialize(domain='motanseat.asia'):
+def initialize(domain):
     if not re.fullmatch(r'[a-z0-9.-]+',domain) or '.' not in domain:raise ValueError('域名格式无效')
     prepare_author_root(ROOT,SOURCE/'ui/online-config.json')
     ROOT.mkdir(parents=True,exist_ok=True);key_path=ROOT/'signing-key.pem'
     destination=SOURCE/'ui/online-config.json'
-    if not key_path.exists() and (destination.exists() or getattr(sys,'frozen',False)):
+    previous=json.loads(destination.read_text(encoding='utf-8')) if destination.exists() else {}
+    if not key_path.exists() and (previous.get('public_key') or getattr(sys,'frozen',False)):
         raise ValueError('未找到原发布签名私钥。请恢复本机作者资料，不能生成新密钥替代原密钥。')
     if not key_path.exists():
         with key_path.open('x',encoding='ascii') as stream:stream.write(ECC.generate(curve='Ed25519').export_key(format='PEM'))
@@ -39,9 +41,7 @@ def initialize(domain='motanseat.asia'):
     key=ECC.import_key(key_path.read_text());public=key.public_key().export_key(format='PEM')
     endpoint='https://updates.'+domain+'/channel/stable.json'
     config={'endpoint':endpoint,'public_key':public,'hosts':['updates.'+domain]}
-    if destination.exists():
-        previous=json.loads(destination.read_text(encoding='utf-8'))
-        if previous.get('public_key') and previous['public_key']!=public:raise ValueError('当前签名密钥与客户端公钥不一致，已停止，不能静默更换。')
+    if previous.get('public_key') and previous['public_key']!=public:raise ValueError('当前签名密钥与客户端公钥不一致，已停止，不能静默更换。')
     if not getattr(sys,'frozen',False):
         destination.write_text(json.dumps(config,ensure_ascii=False,indent=2),encoding='utf-8')
     if not (ROOT/'draft.json').exists():(ROOT/'draft.json').write_text(json.dumps({'schema':1,'channel':'stable','sequence':0,'announcements':[],'release':None}),encoding='utf-8')
@@ -207,12 +207,12 @@ def _publish(draft,uploads=(),dry_run=False,progress=None):
             if source.stat().st_size>20*1024*1024:raise ValueError('静态资源超过分片上限')
             destination.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,destination)
         channel=public/'channel';channel.mkdir(exist_ok=True);shutil.copy2(signed,channel/'stable.json')
-        (public/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>Moect</title><p>Moect 公告与更新服务</p><a href="https://github.com/mofan6/Moect">项目主页</a>',encoding='utf-8')
+        (public/'index.html').write_text(f'<!doctype html><meta charset="utf-8"><title>Moect AI</title><p>Moect AI 公告与更新服务</p><a href="{PROJECT_URL}">项目主页</a>',encoding='utf-8')
         (public/'_headers').write_text('/channel/stable.json\n  Cache-Control: no-store, max-age=0\n/*\n  X-Content-Type-Options: nosniff\n',encoding='utf-8')
         host=urlsplit(config['endpoint']).hostname
         wrangler=ROOT/'wrangler.json'
         if cloud.get('control_backend')=='pages':
-            project=cloud.get('pages_project','moect-motanseat')
+            project=cloud.get('pages_project','moect-ai-channel')
             wrangler.write_text(json.dumps({'name':project,'compatibility_date':'2026-11-01','pages_build_output_dir':str(public)}),encoding='utf-8')
             command=[executable,'--yes','wrangler@4.156.0','pages','deploy',str(public),'--project-name',project,'--branch','main','--commit-dirty=true']
         else:
@@ -227,7 +227,7 @@ def _publish(draft,uploads=(),dry_run=False,progress=None):
 
 def main():
     parser=argparse.ArgumentParser();commands=parser.add_subparsers(dest='action',required=True)
-    init=commands.add_parser('init');init.add_argument('--domain',default='motanseat.asia')
+    init=commands.add_parser('init');init.add_argument('--domain',required=True)
     announce=commands.add_parser('announce');announce.add_argument('--title',required=True);announce.add_argument('--file',required=True);announce.add_argument('--id');announce.add_argument('--days',type=int,default=90);announce.add_argument('--dry-run',action='store_true')
     remove=commands.add_parser('withdraw');remove.add_argument('--id',required=True);remove.add_argument('--dry-run',action='store_true')
     release=commands.add_parser('release');release.add_argument('--version',required=True);release.add_argument('--installer');release.add_argument('--portable');release.add_argument('--notes');release.add_argument('--dry-run',action='store_true')

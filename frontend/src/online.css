@@ -44,6 +44,11 @@
 .online-update-shortcut { grid-column: 1; }
 .online-notice-shortcut { grid-column: 2; }
 .sidebar-theme-shortcut { grid-column: 3; }
+.sidebar-actions:not(:has(#sidebar-online)) {
+  grid-template-columns: 36px;
+  justify-content: center;
+}
+.sidebar-actions:not(:has(#sidebar-online)) .sidebar-theme-shortcut { grid-column: 1; }
 .sidebar-actions button {
   display: inline-flex;
   align-items: center;

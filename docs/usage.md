@@ -1,10 +1,10 @@
 # Moect 使用指南
 
-> AI 升级版的启动方法见 [快速开始](../README.md#快速开始)。本页的安装包链接和程序内的公告来自上游 Moect。连接、预览和导出说明也适用于 AI 升级版。
-
 ## 安装与升级
 
-从 [Releases](https://github.com/mofan6/Moect/releases/latest) 下载对应版本的 `Moect-版本号-Setup-x64.exe`，双击后选择安装位置，并勾选是否创建桌面快捷方式，再点击“安装”。软件默认安装在当前用户的 `%LOCALAPPDATA%\Programs\Moect`，可自行更改，无需预装 Python 或 Node.js。缺少 WebView2 时，安装器通过 Microsoft 官方引导程序自动安装，需要网络连接。
+从源码运行请按 [快速开始](../README.md#快速开始) 操作。Windows 安装包可按 [构建指南](build.md) 自行生成。
+
+运行构建完成的安装包时，双击 `Moect-版本号-Setup-x64.exe`，选择安装位置及是否创建桌面快捷方式。默认安装在当前用户的 `%LOCALAPPDATA%\Programs\Moect`。缺少 WebView2 时，安装器通过 Microsoft 引导程序联网安装。已发布的安装包可在 [GitHub Releases](https://github.com/Binglingking/Moect-AI/releases) 查看。
 
 升级前请等待导出任务完成并关闭 Moect。覆盖安装保留用户配置、聊天快照、媒体缓存及历史任务。卸载只移除软件，不删除这些数据或聊天导出。
 

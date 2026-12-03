@@ -35,6 +35,18 @@ class OnlineTests(unittest.TestCase):
 
     def accept(self,feed=None):self.online._accept(sign_feed(feed or self.feed,self.key.export_key(format='PEM')))
 
+    def test_public_build_ignores_old_cached_announcements_and_skips_network(self):
+        assets = Path(__file__).resolve().parents[1] / 'ui'
+        service = Service(assets, self.service.root)
+        self.addCleanup(service.shutdown)
+        with patch.object(service.online, '_bytes') as request:
+            status = service.online.check(startup=True)
+            request.assert_not_called()
+        self.assertFalse(status['configured'])
+        self.assertTrue(status['initial_check_done'])
+        self.assertFalse(status['has_update'])
+        self.assertEqual(service.online.status(details=True)['announcements'], [])
+
     def test_signature_rejects_changed_payload_wrong_key_expiry_replay_and_untrusted_url(self):
         good=sign_feed(self.feed,self.key.export_key(format='PEM'));self.assertEqual(verify_feed(good,self.public,set(self.config['hosts']))['sequence'],10)
         invalid=copy.deepcopy(good);invalid['signature']='A'*88

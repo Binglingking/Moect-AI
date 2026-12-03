@@ -42,6 +42,21 @@ class PublisherTests(unittest.TestCase):
         body=self.author/'notice.md';body.write_text('## Synthetic\n\n![image](picture.png)\n\n[Link](https://example.com)',encoding='utf-8')
         return channel.prepare_announcement(channel.load_draft(),'Synthetic notice',body,uid='synthetic-notice')
 
+    def test_public_source_can_initialize_an_independent_channel(self):
+        trust_file = self.source / 'ui/online-config.json'
+        trust_file.write_text('{}', encoding='utf-8')
+        key_path = self.author / 'signing-key.pem'
+        key_path.unlink()
+        service = self.service()
+        self.assertEqual(service.setup_error_code, 'unconfigured_trust')
+        self.assertFalse(key_path.exists())
+
+        config = channel.initialize('project.example')
+        self.assertEqual(config['endpoint'], 'https://updates.project.example/channel/stable.json')
+        self.assertEqual(config, json.loads(trust_file.read_text(encoding='utf-8')))
+        self.assertEqual(config['public_key'], ECC.import_key(key_path.read_text()).public_key().export_key(format='PEM'))
+        self.assertTrue(service.refresh_setup())
+
     def test_missing_original_key_never_generates_a_replacement(self):
         (self.author/'signing-key.pem').unlink()
         with self.assertRaisesRegex(ValueError,'原发布签名私钥'):channel.initialize('example.invalid')

@@ -43,19 +43,21 @@ class Release125UiTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.browser.close();cls.runtime.stop();cls.server.shutdown();cls.server.server_close();cls.thread.join()
 
-    def app(self, invalid_timestamp=False, viewport=None, device_scale_factor=1):
+    def app(self, invalid_timestamp=False, viewport=None, device_scale_factor=1, online_configured=False):
         context = self.browser.new_context(viewport=viewport or {'width':1080, 'height':800},
                                            device_scale_factor=device_scale_factor, reduced_motion='reduce')
         self.addCleanup(context.close)
         page = context.new_page()
         if invalid_timestamp:
             page.add_init_script('window.__invalidTimestamp=true')
+        if online_configured:
+            page.add_init_script('window.__onlineConfigured=true')
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         image = 'data:image/png;base64,' + base64.b64encode(PNG).decode()
         page.add_init_script('window.__image=' + json.dumps(image) + r''';
           window.__calls=[];window.__payloads=[];window.__assetPayloads=[];window.__prefs={zip:false,encrypt:false,has_password:false};
-          const online={configured:false,checking:false,initial_check_done:true,revision:0,error:'',has_update:false,unread_count:0,announcements:[],download:{status:'idle'}};
+          const online={configured:window.__onlineConfigured===true,checking:false,initial_check_done:true,revision:0,error:'',has_update:false,unread_count:0,announcements:[],download:{status:'idle'}};
           const state={version:'1.2.5',theme:'light',accent:'violet',appearance:{},accents:[],export_dir:'Synthetic exports',image_recovery_skip_help:localStorage.getItem('synthetic-recovery-skip')==='true',
             storage_dir:'D:/Synthetic cache',storage_busy:false,storage_warning:'',tasks:[],online,
             session_sort:{field:'lastActivity',order:'desc'},library:{name:'Synthetic',profile:{name:'Synthetic',wxid:'synthetic'},live:true,demo:false}};
@@ -440,7 +442,7 @@ class Release125UiTests(unittest.TestCase):
         self.assertEqual(errors,[])
 
     def test_sidebar_shortcuts_share_hover_style_equal_spacing_and_keep_online_actions(self):
-        page, errors = self.app()
+        page, errors = self.app(online_configured=True)
         selectors=['.online-update-shortcut','.online-notice-shortcut','.sidebar-theme-shortcut']
         for dark in (False,True):
             if dark:
@@ -826,8 +828,18 @@ class Release125UiTests(unittest.TestCase):
         self.assertEqual(page.get_by_text('按上方设置保存可用资源', exact=False).count(), 0)
         self.assertEqual(errors, [])
 
-    def test_notice_width_matches_update_and_connection_hint_is_centered(self):
+    def test_public_about_links_and_disabled_online_channel(self):
         page, errors = self.app()
+        page.get_by_role('button', name='关于', exact=True).click()
+        page.get_by_role('heading', name='关于 Moect AI', exact=True).wait_for()
+        for name in ('GitHub 仓库', '开源许可证', '第三方声明'):
+            self.assertTrue(page.get_by_role('button', name=name, exact=True).is_visible())
+        self.assertEqual(page.locator('.sidebar-actions button').count(), 1)
+        self.assertNotIn('online_check', page.evaluate('window.__calls'))
+        self.assertEqual(errors, [])
+
+    def test_notice_width_matches_update_and_connection_hint_is_centered(self):
+        page, errors = self.app(online_configured=True)
         page.get_by_role('button', name='公告', exact=True).click()
         notice = page.get_by_role('dialog', name='Moect 公告', exact=True)
         notice.wait_for()
