@@ -1,0 +1,226 @@
+name: Build Moect AI for Windows
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  PYTHONUTF8: '1'
+
+jobs:
+  build-windows:
+    name: Test and package Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11 x64
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Static check of source versions and version tag
+        id: version
+        run: |
+          @'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          from core.version import VERSION
+
+          if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", VERSION):
+              raise SystemExit(f"Expected a numeric X.Y.Z version in core/version.py, got {VERSION!r}")
+          if any(int(part) > 65535 for part in VERSION.split(".")):
+              raise SystemExit(f"Version exceeds the Windows version resource limits: {VERSION}")
+
+          def read_json(path):
+              return json.loads(Path(path).read_text(encoding="utf-8"))
+
+          lockfile = read_json("frontend/package-lock.json")
+          installer = Path("installer/Moect.iss").read_text(encoding="utf-8-sig")
+          version_define = re.search(r'(?m)^[ \t]*#define[ \t]+AppVersion[ \t]+"([^"]+)"', installer)
+          version_sources = {
+              "frontend/package.json": read_json("frontend/package.json").get("version"),
+              "frontend/package-lock.json (top level)": lockfile.get("version"),
+              "frontend/package-lock.json (root package)": lockfile.get("packages", {}).get("", {}).get("version"),
+              "installer/Moect.iss (AppVersion fallback)": version_define[1] if version_define else None,
+          }
+          for source, actual in version_sources.items():
+              if actual != VERSION:
+                  raise SystemExit(f"{source}: found {actual!r}, expected {VERSION!r}")
+
+          if os.environ["GITHUB_REF_TYPE"] == "tag":
+              tag = os.environ["GITHUB_REF_NAME"]
+              if tag != f"v{VERSION}":
+                  raise SystemExit(f"Tag {tag!r} does not match v{VERSION}")
+
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              print(f"version={VERSION}", file=output)
+          print(f"Source versions agree on {VERSION}")
+          '@ | python -
+
+      - name: Set up Node.js 24 x64
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          architecture: x64
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Python runtime and browser test dependencies
+        run: python -m pip install -r requirements.txt 'playwright==1.65.2'
+
+      - name: Install locked frontend dependencies
+        run: npm ci --prefix frontend
+
+      - name: Type-check and build desktop frontend
+        run: |
+          npm run build --prefix frontend
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath ui/icon.svg -Destination ui-qce/icon.svg
+
+      - name: Build publisher frontend for browser tests
+        working-directory: frontend
+        run: npm exec -- vite build --config vite.publisher.config.ts
+
+      - name: Run Python and headless Edge tests
+        run: python -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Build Windows executables with PyInstaller
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python build.py
+
+      - name: Verify frozen executable and run its offline self-check
+        timeout-minutes: 5
+        env:
+          MOECT_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $exe = Get-Item -LiteralPath dist/Moect/Moect.exe
+          if ($exe.VersionInfo.ProductVersion -cne $env:MOECT_VERSION) {
+            throw "Moect.exe version is $($exe.VersionInfo.ProductVersion), expected $env:MOECT_VERSION"
+          }
+
+          $reportPath = Join-Path $env:RUNNER_TEMP 'moect-self-check.json'
+          $arguments = @('--self-check', ('"{0}"' -f $reportPath))
+          $process = Start-Process -FilePath $exe.FullName -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+          $reportText = Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8
+          Write-Output $reportText
+          $report = $reportText | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or $report.ok -ne $true -or $report.version -cne $env:MOECT_VERSION) {
+            throw "Packaged Moect self-check failed (exit code $($process.ExitCode))"
+          }
+
+      - name: Compile Inno Setup installer
+        env:
+          MOECT_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Check the compiler locations used by installer/build.ps1.
+          $compilerPath = Join-Path $env:LOCALAPPDATA 'Programs\InnoSetup\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compilerPath -PathType Leaf)) {
+            $compilerPath = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path -LiteralPath $compilerPath -PathType Leaf)) {
+            throw 'Inno Setup is missing from the compiler paths used by installer/build.ps1'
+          }
+
+          # ISCC.exe may report 0.0.0.0 in its Windows file resource.
+          @'
+          #if Ver < EncodeVer(6, 5, 0)
+            #error Inno Setup 6.5 or newer is required
+          #endif
+          [Setup]
+          AppName=Moect Build Check
+          AppVersion=1.0
+          DefaultDirName={tmp}\MoectBuildCheck
+          OutputDir=.
+          '@ | & $compilerPath '/O-' '-'
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compiler preflight failed' }
+
+          ./installer/build.ps1 -OutputDirectory (Join-Path $PWD.Path 'release')
+          $installer = Get-Item -LiteralPath "release/Moect-$env:MOECT_VERSION-Setup-x64.exe"
+          if ($installer.VersionInfo.FileVersionRaw -ne [version]"$($env:MOECT_VERSION).0") {
+            throw "Installer version is $($installer.VersionInfo.FileVersionRaw), expected $env:MOECT_VERSION.0"
+          }
+
+      - name: Package portable ZIP and generate SHA-256 manifest
+        run: python scripts/package_release.py ./release --no-source
+
+      - name: Verify SHA-256 and portable archive
+        env:
+          MOECT_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $installer = "Moect-$env:MOECT_VERSION-Setup-x64.exe"
+          $portable = "Moect-$env:MOECT_VERSION-Windows-x64.zip"
+          $expected = foreach ($name in @($installer, $portable)) {
+            $file = Get-Item -LiteralPath (Join-Path 'release' $name)
+            if ($file.Length -le 0) { throw "Empty artifact: $name" }
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          $actual = Get-Content -LiteralPath release/SHA256SUMS.txt
+          if (($actual -join [char]10) -cne ($expected -join [char]10)) {
+            throw 'SHA256SUMS.txt does not match the built installer and portable ZIP'
+          }
+          Write-Output $actual
+
+          @'
+          import json
+          import os
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          version = os.environ["MOECT_VERSION"]
+          portable = Path("release") / f"Moect-{version}-Windows-x64.zip"
+          required = {
+              "Moect/LICENSE",
+              "Moect/Moect.exe",
+              "Moect/MoectUpdater.exe",
+              "Moect/program-files.json",
+              "Moect/_internal/THIRD_PARTY_LICENSES/Moect-NOTICES.txt",
+          }
+          with ZipFile(portable) as archive:
+              missing = required.difference(archive.namelist())
+              if missing:
+                  raise SystemExit(f"Missing entries in portable ZIP: {', '.join(sorted(missing))}")
+              bad_file = archive.testzip()
+              if bad_file is not None:
+                  raise SystemExit(f"ZIP CRC check failed: {bad_file}")
+              manifest = json.loads(archive.read("Moect/program-files.json"))
+              if manifest.get("version") != version:
+                  raise SystemExit(f"Portable manifest version must be {version}")
+          print(f"Verified portable archive {portable.name}")
+          '@ | python -
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Moect-${{ steps.version.outputs.version }}-Windows-x64-attempt-${{ github.run_attempt }}
+          path: |
+            release/Moect-${{ steps.version.outputs.version }}-Setup-x64.exe
+            release/Moect-${{ steps.version.outputs.version }}-Windows-x64.zip
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
